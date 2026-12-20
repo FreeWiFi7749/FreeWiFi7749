@@ -1,28 +1,56 @@
 // プロフィール README 用の SVG を作るスクリプト。
-//   npm ci && node scripts/build.mjs   hero とロゴを作る。GH_TOKEN があれば year.svg も実データで作る
-//   node scripts/build.mjs --sample    year.svg を見た目確認用のダミーデータで作る（コミットしない）
-//   node scripts/build.mjs --empty     year.svg をデータなしの状態で作る
+//   npm ci && node scripts/build.mjs   全部作る。GH_TOKEN があればコントリビューションも実データで作る
+//   node scripts/build.mjs --sample    コントリビューションを見た目確認用のダミーデータで作る（コミットしない）
+//   node scripts/build.mjs --empty     コントリビューションをデータなしの状態で作る
 //
-// 文字は書体（しっぽり明朝 B1、SIL OFL）の輪郭をパスにして埋め込む。
-// README の画像は外部フォントを読めないので、こうしないと見る端末ごとに書体が変わる。
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+// 見た目は hanabi.jp（花火工房）に合わせる。字は DotGothic16（SIL OFL）、絵はサイトのドット絵（assets/parts）。
+// README の画像は外のフォントも外の画像も読めないので、字は輪郭のパスに、絵は data URI にして SVG に埋め込む。
+// 背景は透明。GitHub のダーク用とライト用を assets/dark と assets/light に 1 つずつ書き出し、README の <picture> で切り替える。
+import { readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import opentype from "opentype.js";
-import * as simpleIcons from "simple-icons";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const profile = JSON.parse(readFileSync(join(root, "profile.json"), "utf8"));
-const outDir = join(root, "assets");
-mkdirSync(outDir, { recursive: true });
 
-const INK = "#0a0b0f"; // 夜空
-const PAPER = "#f1ede4"; // 文字の白
-const DIM = "#a39f95";
-const FAINT = "#6d6a63";
-const GOLD = "#e3b565";
+// ---------------------------------------------------------------- 色
+const THEMES = {
+  dark: {
+    head: "#9198a1", name: "#ffce6b", ink: "#e6edf3",
+    fw: { flash: "#fff6dc", gold: "#ffce6b", red: "#e05a47", blue: "#5b9bd5" },
+    steam: "#c9d1d9",
+    strand: ["#fff6dc", "#ffce6b", "#e8842c", "#c2410c"], none: "#3d444d",
+  },
+  light: {
+    head: "#59636e", name: "#8a4b1c", ink: "#1f2328",
+    fw: { flash: "#f59e0b", gold: "#d97706", red: "#dc2626", blue: "#2563eb" },
+    steam: "#8c959f",
+    strand: ["#9a3412", "#c2410c", "#ea580c", "#d97706"], none: "#d1d9e0",
+  },
+};
+
+// ---------------------------------------------------------------- 中身
+const INTRO = "Web サービスやツールを個人で作っています。";
+const WORKS = [
+  { key: "kumikey", name: "KumiKey", url: "https://kumikey.hanabi.jp", line: "キー配列を自分で組める、日本語フリックキーボード" },
+  { key: "hushour", name: "hushour", url: "https://hushour.sh", line: "離れていても、相手の今日がホーム画面にそっと届く" },
+  { key: "holoriba", name: "ほろりば", url: "https://holoriba.com", line: "好きが集まる、みんなのひろば" },
+  { key: "kurage", name: "kurage.ink", url: "https://kurage.ink", line: "ふわり、記憶は漂う。" },
+  { key: "oshi-fan", name: "oshi.fan", url: "https://oshi.fan", line: "新しい推しの、新しい見つけ方。" },
+];
+const STACK = "TypeScript・Python・Qwik・Tailwind CSS・Cloudflare Workers";
+const LINKS = [
+  { key: "site", text: "hanabi.jp" },
+  { key: "x", text: "@ayumu_hanabi" },
+  { key: "mail", text: "contact@hanabi.jp" },
+];
 
 // ---------------------------------------------------------------- 道具
+const MAX_W = 340; // スマホの GitHub でも縮まずに収まる幅
+const LINE = 24; // 16px の字の行の高さ
+const f = (n, d = 2) => Number(n.toFixed(d));
+const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function rng(seed) {
   let s = seed >>> 0;
   return () => {
@@ -32,276 +60,219 @@ function rng(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-const f = (n, d = 1) => Number(n.toFixed(d));
-const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-const fontCache = new Map();
-function fontsFor(weight) {
-  if (!fontCache.has(weight)) {
-    const dir = join(root, "node_modules/@fontsource/shippori-mincho-b1/files");
-    fontCache.set(
-      weight,
-      ["japanese", "latin"].map((sub) => opentype.loadSync(join(dir, `shippori-mincho-b1-${sub}-${weight}-normal.woff`))),
-    );
+// DotGothic16 は字の範囲ごとに分かれたファイルで入っているので、全部読んで字ごとに持っているものを使う
+const fontDir = join(root, "node_modules/@fontsource/dotgothic16/files");
+const fonts = readdirSync(fontDir)
+  .filter((n) => n.endsWith("-400-normal.woff"))
+  .map((n) => opentype.loadSync(join(fontDir, n)));
+const glyphCache = new Map();
+function glyph(ch) {
+  if (!glyphCache.has(ch)) {
+    const font = fonts.find((ft) => ft.charToGlyphIndex(ch) > 0);
+    if (!font) throw new Error(`DotGothic16 にない字: ${ch}`);
+    glyphCache.set(ch, { g: font.charToGlyph(ch), upm: font.unitsPerEm });
   }
-  return fontCache.get(weight);
+  return glyphCache.get(ch);
 }
-
-// 文字列を輪郭のパスにする。anchor は start / middle / end
-function text(str, x, y, size, { weight = 500, fill = PAPER, spacing = 0, anchor = "start", opacity } = {}) {
-  const fonts = fontsFor(weight);
-  let cx = 0;
-  const items = [];
+function measure(str, size) {
+  let w = 0;
   for (const ch of str) {
-    const font = fonts.find((ft) => ft.charToGlyphIndex(ch) > 0) ?? fonts[0];
-    const glyph = font.charToGlyph(ch);
-    items.push({ glyph, x: cx });
-    cx += (glyph.advanceWidth / font.unitsPerEm) * size + spacing;
+    const { g, upm } = glyph(ch);
+    w += (g.advanceWidth / upm) * size;
   }
-  const width = cx - spacing;
-  const ox = anchor === "end" ? x - width : anchor === "middle" ? x - width / 2 : x;
-  const d = items.map((it) => it.glyph.getPath(ox + it.x, y, size).toPathData(1)).join("");
-  return `<path d="${d}" fill="${fill}"${opacity != null ? ` opacity="${opacity}"` : ""}/>`;
+  return w;
 }
-
-// ---------------------------------------------------------------- 花火
-// 星は球面に均等に並べて平面へ投影し、空気抵抗で減速しながら重力で垂れる軌道を描く。
-// 線は中心から伸びて、そのあと中心側から燃え尽きていく（stroke-dashoffset を 1 → 0 → -1）。
-const RISE = 1.1, GROW = 1.9, HOLD = 0.5, BURN = 2.6;
-const LIFE = RISE + GROW + HOLD + BURN;
-
-function burstCss(cycle) {
-  const p = (t) => f((t / cycle) * 100, 2) + "%";
-  const t1 = RISE, t2 = t1 + GROW, t3 = t2 + HOLD, t4 = t3 + BURN;
-  return `
-.s{fill:none;stroke-linecap:round;stroke-dasharray:1 1;stroke-dashoffset:1;opacity:0;animation:star ${cycle}s linear infinite backwards}
-.rise{fill:none;stroke-linecap:round;stroke-dasharray:.07 1;stroke-dashoffset:.07;opacity:0;animation:rise ${cycle}s linear infinite backwards}
-.flash{opacity:0;animation:flash ${cycle}s linear infinite backwards}
-.fall{animation:fall ${cycle}s linear infinite backwards}
-.tip{opacity:0;animation:tip ${cycle}s linear infinite backwards}
-.rip{opacity:0;animation:rip ${cycle}s linear infinite backwards}
-@keyframes star{0%,${p(t1)}{stroke-dashoffset:1;opacity:0}${p(t1 + 0.02)}{stroke-dashoffset:1;opacity:1;animation-timing-function:cubic-bezier(.08,.62,.25,1)}${p(t2)}{stroke-dashoffset:0;opacity:1}${p(t3)}{stroke-dashoffset:0;opacity:1;animation-timing-function:cubic-bezier(.4,0,.8,.6)}${p(t4)},100%{stroke-dashoffset:-.82;opacity:0}}
-@keyframes rise{0%{stroke-dashoffset:.07;opacity:.75;animation-timing-function:cubic-bezier(.2,.6,.4,1)}${p(t1)}{stroke-dashoffset:-.96;opacity:.5}${p(t1 + 0.05)},100%{stroke-dashoffset:-.96;opacity:0}}
-@keyframes flash{0%,${p(t1)}{opacity:0;transform:scale(.2)}${p(t1 + 0.12)}{opacity:.85;transform:scale(1)}${p(t2)},100%{opacity:0;transform:scale(1.15)}}
-@keyframes fall{0%,${p(t2)}{transform:translateY(0);animation-timing-function:ease-in}${p(t4)},100%{transform:translateY(14px)}}
-@keyframes tip{0%,${p(t2 - 0.3)}{opacity:0}${p(t2)}{opacity:1}${p(t2 + 0.5)}{opacity:.2}${p(t2 + 0.9)}{opacity:.9}${p(t2 + 1.4)}{opacity:.15}${p(t2 + 1.9)}{opacity:.7}${p(t4)},100%{opacity:0}}
-@keyframes rip{0%,${p(t1)}{opacity:0}${p(t1 + 0.5)}{opacity:.5}${p(t3)}{opacity:.35}${p(t4)},100%{opacity:0}}
-@media (prefers-reduced-motion:reduce){
-.s,.rise,.flash,.fall,.tip,.rip{animation:none}
-.s{stroke-dashoffset:0;opacity:.9}
-.rip{opacity:.3}
-}`;
+// 字を輪郭のパスにする。y は字の並ぶ線（ベースライン）
+function text(str, x, y, size, fill) {
+  let cx = x;
+  let d = "";
+  for (const ch of str) {
+    const { g, upm } = glyph(ch);
+    d += g.getPath(cx, y, size).toPathData(2);
+    cx += (g.advanceWidth / upm) * size;
+  }
+  return `<path d="${d}" fill="${fill}"/>`;
 }
-
-// b: { id, x, y, R, n, droop, width, stops:[[offset,color]], delay, tips, from }
-function burst(b, rand) {
-  const delay = `animation-delay:${b.delay}s`;
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  const spin = rand() * Math.PI * 2;
-  let stars = "", tips = "";
-  for (let i = 0; i < b.n; i++) {
-    const z = 1 - (2 * (i + 0.5)) / b.n;
-    const flat = Math.sqrt(1 - z * z); // 手前や奥へ飛ぶ星は短く見える
-    const th = i * golden + spin + (rand() - 0.5) * 0.2;
-    const reach = b.R * flat * (0.94 + rand() * 0.12);
-    if (reach < b.R * 0.12) continue;
-    const dx = Math.cos(th), dy = Math.sin(th);
-    let d = "", ex = 0, ey = 0;
-    for (let k = 0; k <= 9; k++) {
-      const s = 0.05 + (0.95 * k) / 9;
-      const out = (1 - Math.exp(-3.2 * s)) / (1 - Math.exp(-3.2));
-      ex = dx * reach * out;
-      ey = dy * reach * out + b.droop * s * s;
-      d += `${k ? "L" : "M"}${f(ex)} ${f(ey)}`;
+// 幅に収まるように折り返す。読点・句点・中黒・空白のあとで切れるならそこで切る。
+// 切れないときも、小さい「っ」や句読点が行の頭に来ないようにする
+const NO_HEAD = "、。，．・ー）」』っゃゅょぁぃぅぇぉッャュョァィゥェォ";
+function wrap(str, size, maxW) {
+  const lines = [];
+  let rest = [...str];
+  while (rest.length && measure(rest.join(""), size) > maxW) {
+    let cut = 0;
+    let w = 0;
+    for (let i = 0; i < rest.length; i++) {
+      w += measure(rest[i], size);
+      if (w > maxW) break;
+      cut = i + 1;
     }
-    stars += `<path class="s" pathLength="1" d="${d}" style="${delay}"/>`;
-    if (b.tips && i % 2 === 0)
-      tips += `<circle class="tip" cx="${f(ex)}" cy="${f(ey)}" r="1.3" style="animation-delay:${f(b.delay + rand() * 0.5, 2)}s"/>`;
+    let at = -1;
+    for (let i = cut; i >= Math.ceil(cut * 0.25); i--) if ("、。・ ".includes(rest[i - 1])) { at = i; break; }
+    if (at < 0) {
+      at = cut;
+      while (at > 1 && NO_HEAD.includes(rest[at])) at--;
+    }
+    lines.push(rest.slice(0, at).join("").trimEnd());
+    rest = rest.slice(at);
+    while (rest[0] === " ") rest.shift();
   }
-  const stops = b.stops.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join("");
-  const last = b.stops[b.stops.length - 1][1];
-  const defs = `<radialGradient id="g${b.id}" gradientUnits="userSpaceOnUse" cx="0" cy="${f(b.droop * 0.4)}" r="${f(b.R * 1.04)}">${stops}</radialGradient>
-<radialGradient id="h${b.id}"><stop offset="0" stop-color="${b.stops[0][1]}" stop-opacity=".5"/><stop offset=".5" stop-color="${last}" stop-opacity=".14"/><stop offset="1" stop-color="${last}" stop-opacity="0"/></radialGradient>`;
-
-  let rise = "";
-  if (b.from != null) {
-    const h = b.from - b.y, sway = (rand() - 0.5) * 34;
-    rise = `<path class="rise" pathLength="1" d="M${f(sway)} ${f(h)}C${f(sway * 0.9)} ${f(h * 0.6)} ${f(sway * 0.2)} ${f(h * 0.3)} 0 0" stroke="${b.stops[0][1]}" stroke-width="1.6" style="${delay}"/>`;
-  }
-  const body = `<g transform="translate(${b.x} ${b.y})">${rise}
-<circle class="flash" r="${f(b.R * 0.75)}" fill="url(#h${b.id})" style="${delay}"/>
-<g class="fall" style="${delay}"><g stroke="url(#g${b.id})" stroke-width="${b.width}">${stars}</g><g fill="${b.stops[0][1]}">${tips}</g></g>
-</g>`;
-  return { defs, body };
+  if (rest.length) lines.push(rest.join(""));
+  return lines;
 }
-
-// 水面に映るゆらぎ。短い横線を不ぞろいに散らす
-function ripples(b, top, rand) {
-  let out = "";
-  const colors = b.stops.map((st) => st[1]);
-  for (let i = 0; i < 26; i++) {
-    const depth = rand() ** 1.6; // 岸に近いほど多い
-    const y = top + 6 + depth * 66;
-    const w = (5 + rand() * 30) * (1 - depth * 0.5);
-    const x = b.x + (rand() + rand() - 1) * b.R * (0.55 - depth * 0.2);
-    const color = colors[Math.floor(rand() * colors.length)];
-    out += `<line class="rip" x1="${f(x - w / 2)}" y1="${f(y)}" x2="${f(x + w / 2)}" y2="${f(y)}" stroke="${color}" stroke-width="${f(0.7 + rand() * 0.8)}" stroke-linecap="round" style="animation-delay:${f(b.delay + rand() * 0.5, 2)}s"/>`;
-  }
-  return out;
-}
-
-const KAMURO = [[0, "#fff4d2"], [0.3, "#ffd98a"], [0.72, "#f0a63c"], [1, "#b85a17"]];
-const BENI = [[0, "#ffe9b0"], [0.34, "#ffcf7a"], [0.5, "#ff5a47"], [1, "#d81f3a"]];
-const GIN = [[0, "#ffffff"], [0.45, "#d3e8ff"], [1, "#6aaeff"]];
-const WABI = [[0, "#fff4d2"], [0.5, "#ffb659"], [1, "#f97f2b"]];
-
-// ---------------------------------------------------------------- hero
-function hero() {
-  const W = 1200, H = 500, HORIZON = 418, CYCLE = 16;
-  const rand = rng(7749);
-  const bursts = [
-    { id: 1, x: 905, y: 176, R: 214, n: 170, droop: 66, width: 1.25, stops: KAMURO, delay: 0, tips: true },
-    { id: 2, x: 722, y: 252, R: 104, n: 96, droop: 20, width: 1.4, stops: BENI, delay: 4.6 },
-    { id: 3, x: 1096, y: 300, R: 72, n: 64, droop: 12, width: 1.4, stops: GIN, delay: 8.2 },
-    { id: 4, x: 1004, y: 128, R: 86, n: 80, droop: 16, width: 1.4, stops: WABI, delay: 11.4 },
-  ].map((b) => ({ ...b, from: HORIZON - 6 }));
-
-  let defs = "", sky = "", water = "";
-  for (const b of bursts) {
-    const r = burst(b, rand);
-    defs += r.defs;
-    sky += r.body;
-    water += ripples(b, HORIZON, rand);
-  }
-
-  // 対岸の影。なだらかな土手と町の灯
-  let bank = `M0 ${HORIZON + 2}L0 ${HORIZON - 6}`;
-  let h = 6, px = 0, py = HORIZON - 6;
-  for (let x = 40; x <= W + 40; x += 40) {
-    h = Math.max(3, Math.min(11, h + (rand() - 0.5) * 5));
-    const y = HORIZON - h;
-    bank += `Q${px} ${f(py)} ${(px + x) / 2} ${f((py + y) / 2)}`;
-    px = x; py = y;
-  }
-  bank += `L${W} ${HORIZON + 2}Z`;
-  let lights = "";
-  for (let i = 0; i < 14; i++) {
-    const x = f(30 + rand() * 560 + (rand() < 0.3 ? 560 : 0));
-    lights += `<circle cx="${x}" cy="${f(HORIZON - 1 - rand() * 2)}" r="${f(0.6 + rand() * 0.5)}" fill="#ffd9a0" opacity="${f(0.3 + rand() * 0.45, 2)}"/>`;
-  }
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(profile.name)} / ${esc(profile.handle)} — ${esc(profile.tagline)}">
-<defs>
-<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#07080b"/><stop offset="1" stop-color="#0e0f15"/></linearGradient>
-<clipPath id="frame"><rect width="${W}" height="${H}" rx="10"/></clipPath>
-${defs}
-</defs>
-<style>${burstCss(CYCLE)}</style>
-<g clip-path="url(#frame)">
-<rect width="${W}" height="${H}" fill="url(#sky)"/>
-${sky}
-<rect y="${HORIZON}" width="${W}" height="${H - HORIZON}" fill="#06070a"/>
-${water}
-<path d="${bank}" fill="#040406"/>
-${lights}
-${text(profile.handle, 72, 214, 21, { fill: DIM, spacing: 1.2 })}
-${text(profile.name, 70, 292, 72, { weight: 600, spacing: 0.5 })}
-${text(profile.tagline, 72, 346, 28, { fill: GOLD, spacing: 0.6 })}
-</g>
+function svg(w, h, label, body, style = "") {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${f(w)} ${h}" width="${Math.ceil(w)}" height="${h}" role="img" aria-label="${esc(label)}">
+${style ? `<style>${style}</style>\n` : ""}${body}
 </svg>
 `;
 }
-
-// ---------------------------------------------------------------- ロゴ
-// 各ブランドの公式ロゴ（Simple Icons、CC0）を公式の色で書き出す。
-// 黒いロゴは暗い画面で見えなくなるので、明るい画面用と暗い画面用の2枚を作る。
-const ICONS = ["Typescript", "Python", "Qwik", "Tailwindcss", "Cloudflareworkers", "X"];
-
-function icons() {
-  mkdirSync(join(outDir, "icons"), { recursive: true });
-  const svg = (path, fill) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path fill="${fill}" d="${path}"/></svg>\n`;
-  for (const name of ICONS) {
-    const icon = simpleIcons[`si${name}`];
-    if (!icon) throw new Error(`Simple Icons に ${name} がありません`);
-    const file = name.toLowerCase();
-    if (icon.hex === "000000") {
-      writeFileSync(join(outDir, "icons", `${file}-on-light.svg`), svg(icon.path, "#1f2328"));
-      writeFileSync(join(outDir, "icons", `${file}-on-dark.svg`), svg(icon.path, "#f0f6fc"));
-    } else {
-      writeFileSync(join(outDir, "icons", `${file}.svg`), svg(icon.path, `#${icon.hex}`));
-    }
-  }
-  console.log(`assets/icons  ${ICONS.length} logos`);
+// 文字だけのかたまり。lines は [文字, 色] の並び。top は上の余白
+function textBlock(lines, label, { top = 0, size = 16 } = {}) {
+  const w = Math.max(...lines.map(([s]) => measure(s, size)));
+  let body = "";
+  lines.forEach(([s, fill], i) => {
+    body += text(s, 0, top + i * LINE + 18, size, fill);
+  });
+  return svg(Math.max(1, w), top + lines.length * LINE, label, body);
 }
+const png = (name) => `data:image/png;base64,${readFileSync(join(root, "assets/parts", `${name}.png`)).toString("base64")}`;
+const pngSize = (name) => {
+  const b = readFileSync(join(root, "assets/parts", `${name}.png`));
+  return { w: b.readUInt32BE(16), h: b.readUInt32BE(20) };
+};
+const STILL = "@media (prefers-reduced-motion:reduce){*{animation:none!important}}";
 
-// ---------------------------------------------------------------- year
-// ナイアガラ。張った綱から光の筋が落ちる。筋1本が1日で、長さがその日のコントリビューション数。
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-function year(days) {
-  const W = 1200, H = 380, X0 = 60, X1 = 1140, WATER = 304, MAXLEN = 206;
-  const rand = rng(2026);
-  const list = days ? days.slice(-366) : Array.from({ length: 366 }, () => null);
-  const max = days ? Math.max(1, ...list.map((d) => d.count)) : 1;
-  const total = days ? list.reduce((s, d) => s + d.count, 0) : 0;
-  const wireY = (x) => 62 + 13 * (1 - ((x - W / 2) / (W / 2)) ** 2);
-  const step = (X1 - X0) / (list.length - 1);
-
-  const groups = Array.from({ length: 6 }, () => "");
-  let sparks = "", labels = "";
-  list.forEach((d, i) => {
-    const x = X0 + step * i, y = wireY(x);
-    if (d && d.date.endsWith("-01")) labels += text(MONTHS[Number(d.date.slice(5, 7)) - 1], x, 38, 15, { fill: FAINT, spacing: 0.6 });
-    const count = d ? d.count : 0;
-    if (count === 0) {
-      groups[i % 6] += `<circle cx="${f(x)}" cy="${f(y + 2)}" r=".9" fill="#f0a63c" opacity=".45"/>`;
-      return;
-    }
-    const len = 10 + MAXLEN * Math.sqrt(count / max);
-    groups[i % 6] += `<rect x="${f(x - 0.8)}" y="${f(y)}" width="1.6" height="${f(len)}" rx=".8"/>`;
-    if (rand() < 0.3) {
-      const dur = f(1.1 + rand() * 1.5, 2);
-      sparks += `<circle class="dr" cx="${f(x)}" cy="${f(y)}" r="1" style="--l:${f(len * 1.08)}px;animation-duration:${dur}s;animation-delay:-${f(rand() * dur, 2)}s"/>`;
+// ---------------------------------------------------------------- 名前：工房から花火が上がる
+function hero(t) {
+  const cx = 19, cy = 10;
+  let px = `<rect class="fr" x="${cx}" y="31" width="1" height="2" fill="${t.fw.gold}"/>`;
+  px += `<rect class="ff" x="${cx - 1}" y="${cy - 1}" width="3" height="3" fill="${t.fw.flash}"/>`;
+  [2, 4, 6].forEach((r, ring) => {
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      const x = cx + Math.round(Math.cos(a) * r);
+      const y = cy + Math.round(Math.sin(a) * r);
+      const col = ring === 0 ? t.fw.gold : k % 2 === 0 ? t.fw.red : ring === 1 ? t.fw.gold : t.fw.blue;
+      px += `<rect class="f${ring}" x="${x}" y="${y}" width="1" height="1" fill="${col}"/>`;
     }
   });
-  const falls = groups
-    .map((g, i) => `<g class="fl" style="animation-duration:${f(1.3 + i * 0.23, 2)}s;animation-delay:-${f(rand() * 2, 2)}s">${g}</g>`)
-    .join("");
-
-  const stats = days
-    ? `${text(total.toLocaleString("en-US"), 60, 352, 40, { weight: 600 })}${text("contributions in the last 12 months", 60 + total.toLocaleString("en-US").length * 22 + 14, 352, 18, { fill: DIM, spacing: 0.4 })}`
-    : text("contributions in the last 12 months", 60, 352, 18, { fill: DIM, spacing: 0.4 });
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${days ? `${total} contributions in the last 12 months` : "Contributions in the last 12 months"}">
-<defs>
-<linearGradient id="strand" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff6dc"/><stop offset=".3" stop-color="#f8c56c"/><stop offset=".75" stop-color="#e8842c" stop-opacity=".7"/><stop offset="1" stop-color="#c2410c" stop-opacity="0"/></linearGradient>
-<radialGradient id="haze"><stop offset="0" stop-color="#f0a63c" stop-opacity=".13"/><stop offset="1" stop-color="#f0a63c" stop-opacity="0"/></radialGradient>
-<clipPath id="frame"><rect width="${W}" height="${H}" rx="10"/></clipPath>
-<clipPath id="below"><rect y="${WATER}" width="${W}" height="${H - WATER}"/></clipPath>
-</defs>
-<style>
-.fl{animation:fl 1.6s ease-in-out infinite alternate}
-.dr{fill:#fff6dc;animation:dr 2s cubic-bezier(.5,0,.9,.6) infinite}
-@keyframes fl{from{opacity:.62}to{opacity:1}}
-@keyframes dr{0%{transform:translateY(0);opacity:0}8%{opacity:1}100%{transform:translateY(var(--l));opacity:0}}
-@media (prefers-reduced-motion:reduce){.fl,.dr{animation:none}.dr{opacity:0}}
-</style>
-<g clip-path="url(#frame)">
-<rect width="${W}" height="${H}" fill="${INK}"/>
-<ellipse cx="${W / 2}" cy="150" rx="640" ry="170" fill="url(#haze)"/>
-<path d="M0 ${f(wireY(0))}Q${W / 2} ${f(wireY(W / 2) * 2 - wireY(0))} ${W} ${f(wireY(W))}" fill="none" stroke="#3a3b42" stroke-width="1"/>
-${labels}
-<g id="falls" fill="url(#strand)">${falls}</g>
-${sparks}
-<rect y="${WATER}" width="${W}" height="${H - WATER}" fill="#06070a"/>
-<g clip-path="url(#below)" opacity=".16"><use href="#falls" xlink:href="#falls" transform="translate(0 ${WATER * 2}) scale(1 -1)"/></g>
-${stats}
-${text("one strand, one day", W - 60, 352, 16, { fill: FAINT, spacing: 0.5, anchor: "end" })}
-</g>
-</svg>
-`;
+  px += `<image href="${png("shop")}" x="13" y="33" width="13" height="13"/>`;
+  px += `<rect class="wn" x="18" y="40" width="2" height="2" fill="#ffce6b"/>`;
+  const sub = "Ayumu Yoshie／ふりわい";
+  const w = 90 + Math.max(measure("FreeWiFi", 32), measure(sub, 16));
+  const body =
+    `<g transform="scale(2)" shape-rendering="crispEdges" style="image-rendering:pixelated">${px}</g>` +
+    text("FreeWiFi", 90, 56, 32, t.name) +
+    text(sub, 90, 84, 16, t.head);
+  const style = `
+.fr{animation:fr 5s steps(1,end) infinite}
+.ff,.f0,.f1,.f2{opacity:0}
+.ff{animation:ff 5s steps(1,end) infinite}.f0{animation:f0 5s steps(1,end) infinite}.f1{animation:f1 5s steps(1,end) infinite}.f2{animation:f2 5s steps(1,end) infinite}
+.wn{animation:wn 1.6s steps(1,end) infinite}
+@keyframes fr{0%{transform:translateY(0)}4%{transform:translateY(-4px)}8%{transform:translateY(-8px)}12%{transform:translateY(-13px)}16%{transform:translateY(-18px)}19%{transform:translateY(-21px);opacity:1}20%,100%{opacity:0;transform:translateY(-21px)}}
+@keyframes ff{0%,19%{opacity:0}20%{opacity:1}24%,100%{opacity:0}}
+@keyframes f0{0%,21%{opacity:0}22%{opacity:1}46%,100%{opacity:0}}
+@keyframes f1{0%,23%{opacity:0}24%{opacity:1}56%{opacity:.5}62%,100%{opacity:0}}
+@keyframes f2{0%,25%{opacity:0;transform:translateY(0)}26%{opacity:1}52%{opacity:1;transform:translateY(1px)}64%{opacity:.5;transform:translateY(2px)}70%,100%{opacity:0;transform:translateY(3px)}}
+@keyframes wn{0%{opacity:1}50%{opacity:.55}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}.fr{opacity:0}.f0,.f1,.f2{opacity:1}}`;
+  return svg(w, 92, `${profile.handle} — ${profile.name}／ふりわい`, body, style);
 }
 
+// ---------------------------------------------------------------- 作業台：サイトと同じ並び
+function bench() {
+  const S = 2;
+  const items = [
+    ["holoriba", 66, -74, ""],
+    ["kurage", 105, -61, "sw"],
+    ["kumikey", 5, -28, ""],
+    ["hushour", 49, -27, "bb"],
+    ["oshi-fan", 133, -16, "bb2"],
+  ];
+  let px = `<image href="${png("bench")}" x="0" y="74" width="164" height="36"/>`;
+  for (const [k, x, y, cls] of items) {
+    const { w, h } = pngSize(k);
+    px += `<image${cls ? ` class="${cls}"` : ""} href="${png(k)}" x="${x}" y="${74 + y}" width="${w}" height="${h}"/>`;
+  }
+  const style = `
+image{image-rendering:pixelated}
+.sw{transform-box:fill-box;transform-origin:50% 0;animation:sw 2.8s ease-in-out infinite alternate}
+.bb{animation:bb 3s steps(1,end) infinite}.bb2{animation:bb 3s 1.5s steps(1,end) infinite}
+@keyframes sw{0%{transform:rotate(-2deg)}100%{transform:rotate(2deg)}}
+@keyframes bb{0%,80%{transform:translateY(0)}84%{transform:translateY(-2px)}88%,100%{transform:translateY(0)}}
+${STILL}`;
+  return svg(169 * S, 110 * S, `作業台に並ぶ ${WORKS.map((w) => w.name).join("・")}`,
+    `<g transform="scale(${S})">${px}</g>`, style);
+}
+
+// ---------------------------------------------------------------- 棚：ノートPCとコーヒー
+function shelf(t) {
+  const S = 2;
+  let px = `<image href="${png("shelf")}" x="0" y="0" width="73" height="28"/>`;
+  for (const [x, y, d] of [[57, 13, 0], [59, 12, 0.5], [58, 11, 1], [60, 10, 1.5], [58, 9, 2]])
+    px += `<rect class="st" x="${x}" y="${y}" width="1" height="1" fill="${t.steam}" style="animation-delay:${d}s"/>`;
+  const style = `
+image{image-rendering:pixelated}
+.st{opacity:0;animation:st 2.5s steps(1,end) infinite}
+@keyframes st{0%{opacity:0;transform:translateY(0)}10%{opacity:.9}50%{opacity:.6;transform:translateY(-2px)}80%,100%{opacity:0;transform:translateY(-3px)}}
+${STILL}`;
+  return svg(73 * S, 28 * S, "棚のノートパソコンとコーヒー",
+    `<g transform="scale(${S})" shape-rendering="crispEdges">${px}</g>`, style);
+}
+
+// ---------------------------------------------------------------- コントリビューション：1日に1本の枝垂れ花火
+function contrib(t, days) {
+  const S = 2;
+  const n = days ? days.length : 365;
+  const H = 50;
+  const rand = rng(3);
+  let lines = "";
+  let embers = "";
+  const counts = days ? days.map((d) => d.count) : new Array(n).fill(0);
+  const nz = counts.filter((c) => c > 0).sort((a, b) => a - b);
+  const p90 = nz.length ? nz[Math.floor(nz.length * 0.9)] : 1;
+  counts.forEach((c, i) => {
+    const u = (i - (n - 1) / 2) / ((n - 1) / 2);
+    const y0 = Math.round(1 + 5 * (1 - u * u)); // 上を少したわませる
+    if (!c) {
+      lines += `<rect x="${i}" y="${y0}" width="1" height="1" fill="${t.none}"/>`;
+      return;
+    }
+    // 1日に1本。多い日ほど長く垂れる。粒の間は下へ行くほど広がり、列ごとに始まりをずらして横にそろわないようにする
+    const dots = 1 + Math.round(11 * Math.min(1, Math.sqrt(c / p90)));
+    const gap = 2 + rand() * 0.8;
+    let y = y0 + Math.floor(rand() * 2);
+    let d = "";
+    let last = y;
+    for (let k = 0; k < dots; k++) {
+      const yy = Math.round(y);
+      d += `M${i} ${yy}h1v1h-1z`;
+      last = yy;
+      y += gap + k * 0.18;
+    }
+    lines += `<path class="cw" d="${d}" style="animation-delay:${f((-i / n) * 4)}s"/>`;
+    if (i % 4 === 0)
+      embers += `<rect class="ce" x="${i}" y="${last + 3}" width="1" height="1" style="animation-delay:${f((i * 0.37) % 5)}s"/>`;
+  });
+  const [c0, c1, c2, c3] = t.strand;
+  const style = `
+.cw{fill:url(#g)}
+.cw{animation:cw 4s ease-in-out infinite}
+@keyframes cw{0%,100%{opacity:1}50%{opacity:.6}}
+.ce{fill:${c3};opacity:0;animation:ce 5s steps(1,end) infinite}
+@keyframes ce{0%,70%{opacity:0;transform:translateY(0)}72%{opacity:1;transform:translateY(0)}80%{opacity:1;transform:translateY(3px)}88%{opacity:.6;transform:translateY(6px)}92%,100%{opacity:0;transform:translateY(8px)}}
+${STILL}`;
+  const body =
+    `<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="44">` +
+    `<stop offset="0" stop-color="${c0}"/><stop offset=".25" stop-color="${c1}"/><stop offset=".6" stop-color="${c2}"/><stop offset="1" stop-color="${c3}"/></linearGradient></defs>` +
+    `<g transform="scale(${S})" shape-rendering="crispEdges">${lines}${embers}</g>`;
+  const total = counts.reduce((a, b) => a + b, 0);
+  const label = days ? `この1年のコントリビューション ${total} を1日に1本の花火で描いたもの` : "この1年のコントリビューション";
+  return { svg: svg(n * S, H * S, label, body, style), total };
+}
+
+// ---------------------------------------------------------------- データ
 async function fetchDays(token) {
   const query = `query($login:String!){user(login:$login){contributionsCollection{contributionCalendar{weeks{contributionDays{date contributionCount}}}}}}`;
   const res = await fetch("https://api.github.com/graphql", {
@@ -322,21 +293,47 @@ function sampleDays() {
   const end = new Date();
   for (let i = 370; i >= 0; i--) {
     const d = new Date(end.getTime() - i * 86400000);
-    days.push({ date: d.toISOString().slice(0, 10), count: rand() < 0.2 ? 0 : Math.floor(rand() ** 2.5 * 60) });
+    const wd = d.getUTCDay();
+    const base = wd === 0 || wd === 6 ? 12 : 26;
+    days.push({ date: d.toISOString().slice(0, 10), count: rand() < 0.08 ? 0 : Math.floor(base * (0.3 + rand() * 1.4) + (rand() < 0.04 ? 60 + rand() * 60 : 0)) });
   }
   return days;
 }
 
-const write = (name, svg) => {
-  writeFileSync(join(outDir, name), svg);
-  console.log(`assets/${name}  ${(svg.length / 1024).toFixed(1)} KB`);
-};
-
-write("hero.svg", hero());
-icons();
-
+// ---------------------------------------------------------------- 書き出し
 const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
-if (process.argv.includes("--sample")) write("year.svg", year(sampleDays()));
-else if (process.argv.includes("--empty")) write("year.svg", year(null));
-else if (token) write("year.svg", year(await fetchDays(token)));
-else console.log("GH_TOKEN がないので year.svg は作り直していません");
+let days;
+let contribMode = "skip";
+if (process.argv.includes("--sample")) { days = sampleDays(); contribMode = "write"; }
+else if (process.argv.includes("--empty")) { days = null; contribMode = "write"; }
+else if (token) { days = await fetchDays(token); contribMode = "write"; }
+else console.log("GH_TOKEN がないのでコントリビューションは作り直していません");
+
+for (const [mode, t] of Object.entries(THEMES)) {
+  const dir = join(root, "assets", mode);
+  mkdirSync(dir, { recursive: true });
+  const write = (name, body) => {
+    writeFileSync(join(dir, name), body);
+    console.log(`assets/${mode}/${name}  ${(body.length / 1024).toFixed(1)} KB`);
+  };
+  write("hero.svg", hero(t));
+  write("intro.svg", textBlock(wrap(INTRO, 16, MAX_W).map((s) => [s, t.ink]), INTRO));
+  write("head-works.svg", textBlock([["つくったもの", t.head]], "つくったもの", { top: 12 }));
+  write("bench.svg", bench());
+  for (const w of WORKS) {
+    const lines = [[w.name, t.name], ...wrap(w.line, 16, MAX_W).map((s) => [s, t.ink])];
+    write(`work-${w.key}.svg`, textBlock(lines, `${w.name} — ${w.line}`));
+  }
+  write("head-stack.svg", textBlock([["つかうもの", t.head]], "つかうもの", { top: 12 }));
+  write("shelf.svg", shelf(t));
+  write("stack.svg", textBlock(wrap(STACK, 16, MAX_W).map((s) => [s, t.ink]), STACK));
+  write("head-contrib.svg", textBlock([["コントリビューション", t.head]], "コントリビューション", { top: 12 }));
+  if (contribMode === "write") {
+    const c = contrib(t, days);
+    write("contrib.svg", c.svg);
+    const lines = days ? [[`この1年で ${c.total.toLocaleString("en-US")}`, t.ink], ["1日に1本", t.head]] : [["この1年", t.ink], ["1日に1本", t.head]];
+    write("contrib-count.svg", textBlock(lines, days ? `この1年で ${c.total} コントリビューション、1日に1本` : "この1年のコントリビューション"));
+  }
+  write("head-links.svg", textBlock([["リンク", t.head]], "リンク", { top: 12 }));
+  for (const l of LINKS) write(`link-${l.key}.svg`, textBlock([[l.text, t.ink]], l.text));
+}
